@@ -1,0 +1,20 @@
+{
+  "timestamp": "2026-12-13T21:48:26.637903+00:00",
+  "bit_sha256": "65fc23221d98da41e0d5f2d87fa160d9cd24ea085d8bffbfc5708754bd8da7f9",
+  "kernel": "6.6.10-xilinx-v2024.1-g3c0eca68c652",
+  "n": 1000,
+  "steps": 25,
+  "num_tiles": 449,
+  "board_acc": 95.8,
+  "sim_acc": 95.8,
+  "hw_sim_agreement": 100.0,
+  "pl_cycles": 11489,
+  "pl_latency_ms": 0.11489,
+  "e2e_latency_ms": 0.8445999999366904,
+  "throughput_img_s": 1183.992422537246,
+  "a9_sw_latency_ms": 48.01013339300015,
+  "a9_sw_dense_latency_ms": 340.46939628000024,
+  "speedup_pl_vs_a9": 417.8791312820972,
+  "speedup_e2e_vs_a9": 56.843634142314585,
+  "weight_load_s": 0.005621845999939978
+}

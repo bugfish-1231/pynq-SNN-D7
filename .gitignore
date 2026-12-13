@@ -1,0 +1,22 @@
+.venv/
+data/
+__pycache__/
+*.pyc
+build/sim*/tb.vvp
+build/sim*/*.log
+third_party/*/
+*.jou
+*.log
+*.str
+.Xil/
+# keep the final overlay files only
+hw/overlays/*
+!hw/overlays/snn.bit
+!hw/overlays/snn.hwh
+!hw/overlays/snn.bit.sha256
+!hw/overlays/.gitkeep
+
+# course material / papers: not redistributed
+docs/references/*.pdf
+.claude/
+build/sim*/

@@ -1,0 +1,11 @@
+{
+  "n": 10000,
+  "steps": 25,
+  "golden_acc": 95.72,
+  "float_acc": 95.77,
+  "sw_ms_per_img": 0.28539777109999703,
+  "batch": 500,
+  "num_tiles": 449,
+  "model_hw_cycles": 11489,
+  "model_hw_ms_at_100MHz": 0.11489
+}

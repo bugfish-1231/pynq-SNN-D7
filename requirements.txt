@@ -1,0 +1,7 @@
+# PC / WSL side (install torch from the CPU index first, see `make venv`)
+torch
+torchvision
+snntorch
+numpy
+matplotlib
+# Board side needs only: numpy + pynq (preinstalled on the PYNQ-Z2 image)

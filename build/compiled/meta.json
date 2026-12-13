@@ -1,0 +1,25 @@
+{
+  "type": "mlp",
+  "sizes": [
+    784,
+    128,
+    10
+  ],
+  "layer_base_block": [
+    0,
+    49,
+    57,
+    58
+  ],
+  "thresh": 64,
+  "scale": 64,
+  "wbits": 8,
+  "num_steps": 25,
+  "float_acc": 95.77,
+  "ckpt": "models/snn_784_128_10.pt",
+  "num_tiles": 449,
+  "n_neurons": 928,
+  "n_inputs": 784,
+  "n_outputs": 10,
+  "output_block": 57
+}
