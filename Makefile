@@ -17,7 +17,7 @@ WIN = $(shell wslpath -w $(abspath $1))
 
 RTL = hw/rtl/snn_synapse_array.v hw/rtl/snn_neuron_array.v hw/rtl/snn_core.v hw/rtl/snn_axi.v
 
-.PHONY: help venv train compile golden vectors sim sim-random sim-parity hw deploy board-eval check-board clean
+.PHONY: help venv train compile golden vectors sim sim-random sim-parity hw deploy board-eval check-board clean demo-start demo-stop
 
 help:
 	@echo "venv        create .venv with torch(cpu) + snntorch"
@@ -30,6 +30,7 @@ help:
 	@echo "hw          Vivado 2022.2 (Windows) build -> hw/overlays/snn.bit/.hwh + reports"
 	@echo "deploy      rsync overlay + sw + build/compiled to the board"
 	@echo "board-eval  run sw/board/run_board_eval.py on the board over ssh"
+	@echo "demo-start  live digit demo on the board -> http://$(PYNQ_HOST):8080   (demo-stop to end)"
 
 venv:
 	python3 -m venv .venv
@@ -83,3 +84,11 @@ check-board:
 
 clean:
 	rm -rf build/sim_* build/sim/tb.vvp
+
+# Week 3 live demo: draw a digit at http://$(PYNQ_HOST):8080 (server runs as root in the background)
+demo-start:
+	ssh -t $(PYNQ_USER)@$(PYNQ_HOST) "sudo -i bash -c 'nohup python3 $(PYNQ_DEST)/sw/board/demo_server.py > /tmp/snn_demo.log 2>&1 &' && sleep 8 && tail -3 /tmp/snn_demo.log"
+	@echo "open http://$(PYNQ_HOST):8080"
+
+demo-stop:
+	ssh -t $(PYNQ_USER)@$(PYNQ_HOST) "sudo pkill -f demo_server.py; echo stopped"

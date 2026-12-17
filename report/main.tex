@@ -1,0 +1,547 @@
+% D7 Spiking NN with an open-source compiler -- CS379/IN303 Tier D final report
+% Build (WSL):  cd report && latexmk -pdf main.tex
+\documentclass[conference]{IEEEtran}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{amsmath,amssymb}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit}
+\usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+
+% Numbers: results/sweep/summary.md (sw/scripts/sweep_report.py), qnn_d3/results/*.json (qnn_d3/train_qnn.py)
+
+\begin{document}
+
+\title{An Open-Source Spiking Neural Network Compiler and Accelerator on the PYNQ-Z2: Reproducing and Extending a Low-End FPGA Framework}
+
+\author{\IEEEauthorblockN{Chang Tsung-Yu (1121420), Chan Yi-Hsuan (1133343), Cheng Chia-En (1131420)}
+\IEEEauthorblockA{Group G8\_A \textbullet{} Department of Computer Science and Engineering\\
+Yuan Ze University, Taoyuan, Taiwan\\
+CS379/IN303 Embedded System Design and Practice \textbullet{} Tier D, Topic D7}}
+
+\maketitle
+
+\begin{abstract}
+We reproduce and extend the open-source spiking neural network (SNN) framework of Fan and Levy~\cite{fan2025}
+on a Xilinx PYNQ-Z2 (Zynq XC7Z020). A 784-128-10 integrate-and-fire network is trained with
+surrogate gradients in snnTorch, quantized after training to 8-bit integer weights, and compiled into
+449 tiles of $16\times16$ synapses. A custom RTL accelerator processes one tile per clock at 100\,MHz behind an
+AXI4-Lite interface driven from Python on the ARM Cortex-A9. The board is bit-exact with our integer
+golden model: on 1000 MNIST test images its predictions agree with the model on every image, at
+95.8\% accuracy. A full inference takes 0.115\,ms at $T{=}25$ timesteps, 418$\times$ faster than an
+event-driven NumPy implementation on the A9. At the paper's operating point ($T{=}100$) we measure
+0.458\,ms per image against the paper's 0.52\,ms, using 6,099 LUTs and 40 BRAM tiles (paper: 6,358 LUTs, 40.5 BRAM).
+Using the same Vivado-estimate method as the paper, energy is 0.105\,mJ per image against the paper's 0.198\,mJ.
+Because the timestep count and threshold are runtime registers, we sweep weight width (2--8 bits) and timesteps (25--100)
+on one bitstream. We also compare against an equal-size quantized MLP trained with Brevitas.
+Finally, we show that only about 31\% of tiles receive any spike, so activity-driven tile skipping could cut latency by about 2.4$\times$.
+\end{abstract}
+
+\begin{IEEEkeywords}
+spiking neural networks, FPGA, neuromorphic computing, Zynq, quantization, hardware accelerator
+\end{IEEEkeywords}
+
+% =====================================================================
+\section{Introduction}
+Spiking neural networks (SNNs) replace the multiply--accumulate (MAC) of a conventional neural network
+by the accumulation of binary spike events, which makes them attractive for low-power inference.
+Dedicated neuromorphic chips such as Loihi~\cite{davies2018} and TrueNorth~\cite{akopyan2015} are hard to obtain, so FPGAs are a common
+middle ground. Fan and Levy~\cite{fan2025} recently proposed a small open-source framework that compiles
+a trained SNN into $16\times16$ synapse \emph{tiles} and executes it on a low-end Basys3 (Artix-7) board.
+They report 0.52\,ms per MNIST image for a 784-128-10 network with 6,358 LUTs.
+
+This project (topic D7) asks three questions:
+\begin{enumerate}
+\item Can the framework be reproduced on a different, SoC-based board (PYNQ-Z2) with an independent RTL
+      implementation, and is the result \emph{bit-exact} with a software reference?
+\item How do accuracy and latency trade off with the number of timesteps $T$ and the weight bit-width?
+\item How does the SNN compare with an equal-size quantized neural network (QNN) and with software
+      on the on-chip ARM core?
+\end{enumerate}
+
+Our contributions are:
+(i)~a re-implementation of the tile compiler and a pipelined accelerator that meets 100\,MHz timing after one
+redesign (Section~\ref{sec:arch});
+(ii)~a bit-exact integer golden model used as simulation reference, RTL test oracle and A9 baseline;
+(iii)~on-board results for 15 (bit-width, $T$) operating points on a single bitstream, all with 100\% board/model agreement;
+(iv)~a comparison against the paper's Fig.~3 numbers and against an equal-size QNN;
+(v)~a sparsity analysis that quantifies the paper's stated limitation of dense tile scanning.
+
+% =====================================================================
+\section{Background}
+\subsection{Integrate-and-fire neurons}
+We use the non-leaky integrate-and-fire (IF) neuron of the reference paper. For neuron $j$ at timestep $t$,
+\begin{align}
+v_j[t] &= m_j[t-1] + \textstyle\sum_i w_{ij}\, s_i[t-1] + x_j, \label{eq:if}\\
+s_j[t] &= \mathbf{1}\left(v_j[t] > \theta\right), \qquad m_j[t] = (1-s_j[t])\, v_j[t],
+\end{align}
+where $m$ is the membrane potential, $s$ are spikes, $\theta$ the threshold, and $x_j$ a constant input
+current. Input pixels drive the first layer directly as currents (direct encoding), and every synapse has a delay
+of one timestep. The class with the most output spikes over $T$ timesteps is the prediction.
+
+\subsection{Surrogate-gradient training}
+The Heaviside step in (2) has no useful gradient, so training uses backpropagation through time with a
+smooth surrogate in the backward pass~\cite{neftci2019}. We use snnTorch~\cite{eshraghian2023} with the
+arctangent surrogate. The forward pass is the exact step function, so it matches the hardware.
+
+\subsection{Tile representation}
+Neurons are grouped into blocks of 16. A tile connects one pre-synaptic block to one post-synaptic block
+and stores a $16\times16$ int8 weight matrix plus a 32-bit header (input block, output block, \emph{last} and
+\emph{is-output} flags). Fully-connected, sparse and recurrent (any-to-any) topologies all reduce to a list of tiles sorted by output block.
+The accelerator streams this list once per timestep.
+
+% =====================================================================
+\section{Related Work}
+\textbf{Neuromorphic ASICs.} Loihi~\cite{davies2018} and TrueNorth~\cite{akopyan2015} execute SNNs at very low power,
+but they are research chips with limited availability. FPGAs offer a reconfigurable alternative.
+
+\textbf{Large FPGA SNN accelerators.} Firefly~\cite{li2023firefly} maps synaptic crossbars onto DSP slices of UltraScale devices
+and reaches high throughput on spiking CNNs, using hundreds of DSPs and tens of thousands of LUTs.
+SyncNN~\cite{panchapakesan2021} studies memory-access and compute optimizations for spiking CNNs such as LeNet and VGG.
+Both target devices much larger than the XC7Z020.
+
+\textbf{Low-end, fully-connected SNNs.} Han \emph{et al.}~\cite{han2020} run a 784-1024-1024-10 SNN with event queues and
+DRAM-resident weights at about 160 frames/s using 5,381 LUTs and 40.5 BRAMs. Spiker~\cite{carpegna2022} and
+Spiker+~\cite{carpegna2024} generate fully-connected SNN accelerators; Spiker+ also trains with BPTT in snnTorch.
+RISP~\cite{plank2022} and NeuroCoreX~\cite{maheshwari2023} support any-to-any connectivity.
+Fan and Levy~\cite{fan2025} combine a tile representation that covers both fully-connected and any-to-any topologies
+with a small crossbar accelerator on a Basys3. They note as a limitation that ``non-spiking behavior does not speed up SNN inference at all.''
+We quantify this effect in Section~\ref{sec:sparsity}.
+
+\textbf{Quantized neural networks.} FINN~\cite{umuroglu2017} compiles quantized MLPs and CNNs, trained with Brevitas~\cite{brevitas},
+into streaming dataflow accelerators. It is the natural non-spiking baseline for an equal-size network.
+
+% =====================================================================
+\section{System Architecture}\label{sec:arch}
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=3mm,
+  box/.style={draw, rounded corners=1pt, align=center, minimum height=5mm, inner sep=2pt},
+  >=Stealth]
+\node[box, text width=19mm] (train) {snnTorch\\training (float)};
+\node[box, text width=19mm, below=of train] (comp) {quantize + tile\\compiler};
+\node[box, text width=19mm, below=of comp] (gold) {integer golden\\model};
+\node[draw, dashed, fit=(train)(comp)(gold), inner sep=2pt, label={[font=\scriptsize]above:PC (WSL)}] (pc) {};
+\draw[->] (train) -- (comp); \draw[->] (comp) -- (gold);
+
+\node[box, text width=22mm, right=13mm of train] (ps) {Cortex-A9 (Linux)\\Python driver};
+\node[box, text width=22mm, below=6mm of ps] (axi) {AXI4-Lite regs\\tile/weight/input RAM};
+\node[box, text width=22mm, below=of axi] (core) {crossbar + 16 IF\\neurons (1 tile/clk)};
+\node[draw, dashed, fit=(axi)(core), inner sep=2pt, label={[font=\scriptsize]below:PL}] (pl) {};
+\node[draw, dashed, fit=(ps)(pl), inner sep=3pt, label={[font=\scriptsize]above:PYNQ-Z2 (PS + PL)}] {};
+\draw[->] (ps) -- node[right, font=\tiny]{AXI GP0} (axi); \draw[<->] (axi) -- (core);
+\draw[->] (comp.east) -| ([xshift=-6mm]ps.west) -- node[above, font=\tiny, pos=0.1]{} (ps.west);
+\node[font=\tiny, align=center] at ([xshift=-6.5mm, yshift=-5mm]ps.west) {tiles,\\weights};
+\end{tikzpicture}
+\caption{Toolflow and system. The same golden model is the simulation reference, the RTL test oracle and the A9 software baseline.}
+\label{fig:system}
+\end{figure}
+
+Fig.~\ref{fig:system} shows the flow. The design differs from the reference implementation~\cite{fan2025} in four places:
+\begin{itemize}
+\item \textbf{Host interface.} The paper uses a MicroBlaze soft core and UART (7,106 extra LUTs, 4 BRAM).
+  On the Zynq, the hard ARM core writes the tile, weight and input memories through AXI4-Lite and reads
+  32-bit output spike counters, so no soft processor is needed.
+\item \textbf{24-bit membrane.} The paper uses 8-bit state. We widen it to 24 bits so that accumulation cannot overflow,
+  and the golden model asserts that it never does.
+\item \textbf{Runtime parameters.} \texttt{NUM\_STEPS}, \texttt{NUM\_TILES} and \texttt{THRESH} are registers, so timesteps, network
+  and quantization scale change without a rebuild.
+\item \textbf{Input injection.} Each input block uses a \emph{null tile} (input block \texttt{0xFFF}) so input neurons pass
+  through the same pipeline. This is equivalent to the paper's direct voltage injection.
+\end{itemize}
+
+\subsection{Compiler and quantization}
+Weights are quantized after training (PTQ; no quantization-aware training) as $w_\text{int}=\mathrm{clip}(\mathrm{round}(64\,w), b)$
+for a $b$-bit signed range. Inputs are quantized as $x_\text{int}=\mathrm{round}(64\,x)$ and the threshold is $\theta=64$, i.e.\ 1.0 in float.
+The 784-128-10 network maps to $49+8+1=58$ blocks (928 neurons) and $49 + 8\cdot 49 + 8 = 449$ tiles.
+Each tile occupies 64 32-bit words of weight memory.
+
+\subsection{Host interface}
+Table~\ref{tab:regs} lists the AXI4-Lite address map (base \texttt{0x43C0\_0000}, 256\,KB).
+The driver writes the tile list and weights once per network. Per image it writes the 256-word input memory (784 int8 pixels, zero-padded), starts the core,
+polls \texttt{STATUS} and reads the output counters. Bulk writes use a NumPy view of the mapped window.
+
+\begin{table}[t]
+\caption{AXI4-Lite address map of the SNN IP}
+\label{tab:regs}
+\centering\footnotesize
+\begin{tabular}{lllp{3.3cm}}
+\toprule
+Offset & Name & R/W & Function \\
+\midrule
+\texttt{0x00000} & CTRL & W & bit 0: start \\
+\texttt{0x00004} & STATUS & R & bit 0 done, bit 1 busy \\
+\texttt{0x00008} & NUM\_TILES & RW & tiles per timestep \\
+\texttt{0x0000C} & NUM\_STEPS & RW & timesteps $T$ \\
+\texttt{0x00010} & CYCLES & R & PL cycles of last run \\
+\texttt{0x00014} & VERSION & R & \texttt{0x534E4E01} \\
+\texttt{0x00018} & THRESH & RW & threshold $\theta$ \\
+\texttt{0x00040} & OUT\_CNT[16] & R & output spike counts \\
+\texttt{0x01000} & TILE[512] & W & tile headers \\
+\texttt{0x02000} & INPUT[256] & W & int8 inputs, 4/word \\
+\texttt{0x20000} & WEIGHT[32k] & W & 64 words per tile \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Pipeline}
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >=Stealth,
+  st/.style={draw, fill=black!4, minimum width=10.5mm, minimum height=13mm, align=center, inner sep=1pt}]
+\node[st] (s0) {S0\\tile +\\weight\\read};
+\node[st, right=1.5mm of s0] (s1) {S1\\spike\\select};
+\node[st, right=1.5mm of s1] (s2) {S2\\adder\\tree 1};
+\node[st, right=1.5mm of s2] (s2b) {S2b\\adder\\tree 2};
+\node[st, right=1.5mm of s2b] (s3) {S3\\block\\acc.};
+\node[st, right=1.5mm of s3] (s4) {S4\\$v{=}m{+}$\\$\Sigma{+}x$};
+\node[st, right=1.5mm of s4] (s5) {S5\\fire,\\reset};
+\foreach \a/\b in {s0/s1,s1/s2,s2/s2b,s2b/s3,s3/s4,s4/s5} \draw[->] (\a) -- (\b);
+\node[below=1.5mm of s0, align=center, font=\tiny] {tile RAM,\\64 weight\\banks};
+\node[below=1.5mm of s1, align=center, font=\tiny] {ping-pong\\spike\\buffer};
+\node[below=1.5mm of s4, align=center, font=\tiny] {membrane,\\input\\RAM};
+\node[below=1.5mm of s5, align=center, font=\tiny] {output\\counters};
+\draw[->, dashed] (s5.north) to[bend right=20] node[above]{spikes $s[t]$ (next timestep)} (s1.north);
+\end{tikzpicture}
+\caption{Accelerator pipeline (revision 2). One $16\times16$ tile enters per clock; 8 drain cycles per timestep.}
+\label{fig:pipe}
+\end{figure}
+
+The core issues one tile per clock through six stages (Fig.~\ref{fig:pipe}). S0 reads the tile header and the 2048-bit weight word from 64 BRAM banks.
+S1 selects the 16-bit spike vector of the input block from a ping-pong buffer. S2 and S2b form a two-level balanced adder
+tree (16 column sums of 16 gated weights). S3 accumulates column sums over all tiles of the same output block and, on \emph{last},
+reads membrane and input memory. S4 adds the 24-bit potential, and S5 compares it with the threshold, resets the neuron and
+writes back the spikes and output counters. After each timestep the pipeline drains for 8 cycles and the spike buffers swap.
+The latency is therefore exactly
+\begin{equation}
+N_\text{cyc} = 64 + T\,(N_\text{tiles} + 8),
+\end{equation}
+which is 11,489 cycles (0.115\,ms) for $T{=}25$. The \texttt{CYCLES} register reports this value on every run.
+
+\subsection{Timing closure}
+The first revision wrote the crossbar column sum as a sequential loop. Vivado synthesized it as a chain of 16 adders
+with 37 logic levels, and the design failed timing by $-14.3$\,ns at 100\,MHz. Revision~2 uses the balanced two-stage tree and
+splits the neuron update into two stages, which costs two extra drain cycles per timestep. It closes at WNS $=+0.213$\,ns after routing.
+
+\subsection{Verification}
+The integer golden model (NumPy) implements Eq.~(\ref{eq:if}) exactly: the same delay, the same strict comparison and the same reset.
+An Icarus Verilog testbench loads the design through the AXI4-Lite interface and compares output spike counts and cycle count with the model.
+We test a random 784-128-10 network, a hand-coded recurrent any-to-any parity network (as in Section~4.3 of~\cite{fan2025}) and
+six MNIST images. All pass, and the measured cycle count equals (3).
+
+% =====================================================================
+\section{Experimental Setup}
+The network is trained for 3 epochs at $T{=}25$ (Adam, learning rate $5\times10^{-4}$, batch 128) on the 60k MNIST training set~\cite{lecun1998}.
+Accuracy is reported on the 10k test set for the golden model and on the first 1000 test images on the board.
+The bitstream is built with Vivado 2022.2 at 100\,MHz (FCLK0) and runs under PYNQ 3.1.1.
+We measure three latencies:
+\begin{itemize}
+\item \textbf{PL latency:} the \texttt{CYCLES} register divided by 100\,MHz, our primary metric.
+\item \textbf{End-to-end latency:} Python \texttt{perf\_counter} around writing the input, starting the core, polling and reading the counters.
+\item \textbf{A9 baseline:} the event-driven golden model in NumPy on the Cortex-A9 at batch~1.
+\end{itemize}
+\textbf{Energy.} No external power meter was available, and the PYNQ-Z2 has no on-board rail monitors.
+We therefore estimate energy as Vivado's post-route, vectorless power estimate (confidence ``medium'') multiplied by the measured PL latency.
+This is the same method as the reference paper, whose 0.198\,mJ is $0.381\,\text{W}\times0.52$\,ms from Vivado and simulation~\cite{fan2025}.
+Our numbers are therefore estimates, not measurements.
+
+% =====================================================================
+\section{Results}
+
+\begin{table*}[t]
+\caption{Final results (course template). 784-128-10 SNN, 100\,MHz, input $28\times28$ MNIST. Power and energy are Vivado estimates (vectorless) $\times$ measured latency.}
+\label{tab:final}
+\centering\footnotesize
+\begin{tabular}{lrrrr}
+\toprule
+Metric & A9 software ($T{=}25$) & Our PL design ($T{=}25$) & Our PL design ($T{=}100$) & Reference paper~\cite{fan2025} ($T{=}100$) \\
+\midrule
+Accuracy (\%) & 95.8 (1k) / 95.72 (10k) & 95.8 (1k), bit-exact & 95.5 (1k) / 96.04 (10k) & not reported \\
+Latency per inference (ms) & 48.0 & 0.115 PL / 0.845 e2e & 0.458 PL / 1.40 e2e & 0.52 (simulated) \\
+Throughput (inferences/s) & 20.8 & 8,704 PL / 1,184 e2e & 2,185 PL / 714 e2e & 1,923 \\
+LUT / DSP / BRAM (\%) & -- & 12.2 / 0 / 28.6 & 12.2 / 0 / 28.6 & 30.6 / -- / 81.0 (SNN only, XC7A35T) \\
+Power (W) & 1.526 (PS7 est.) & 0.230 (PL est.) & 0.230 (PL est.) & 0.381 (est.) \\
+Energy per inference (mJ) & 73.2 & 0.026 & 0.105 & 0.198 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Correctness and accuracy}
+Table~\ref{tab:final} summarizes the headline numbers.
+The float SNN reaches 95.77\% test accuracy and the int8 golden model 95.72\% (10k images).
+On the board, 1000/1000 predictions are identical to the golden model (95.8\% accuracy on that subset).
+Across all 15 operating points of the sweep below, agreement stays at 100\%, and the measured cycle count matches (3) exactly.
+
+\subsection{Resources and timing}
+Table~\ref{tab:util} lists post-route utilization. The SNN IP uses 6,099 LUTs, 6,118 FFs, 40 BRAM36-equivalents
+(5 RAMB36 + 70 RAMB18) and no DSPs. The crossbar itself takes 2,337 LUTs and the AXI4-Lite wrapper 436.
+Our LUT count is 4\% below the paper's 6,358, and the whole PL design (12.2\% of the device) is about half the paper's total,
+which includes the MicroBlaze.
+
+\begin{table}[t]
+\caption{Post-route utilization (XC7Z020) vs.\ reference~\cite{fan2025}}
+\label{tab:util}
+\centering\footnotesize
+\begin{tabular}{lrrrr}
+\toprule
+ & LUT & FF & BRAM36 & DSP \\
+\midrule
+SNN IP (ours) & 6,099 & 6,118 & 40 & 0 \\
+\quad crossbar & 2,337 & 832 & 0 & 0 \\
+\quad AXI wrapper & 436 & 976 & 0 & 0 \\
+Whole PL (ours) & 6,499 & 6,621 & 40 & 0 \\
+ & (12.2\%) & (6.2\%) & (28.6\%) & (0\%) \\
+\midrule
+SNN (paper, Artix-7) & 6,358 & -- & 40.5 & -- \\
++ MicroBlaze (paper) & 7,106 & -- & 4 & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Latency and speed-up}
+Table~\ref{tab:speed} compares the accelerator with the A9 at three values of $T$.
+At $T{=}25$ the PL needs 0.115\,ms per image, 456$\times$ faster than the event-driven A9 code (the earlier full 1000-image run gave 418$\times$
+against a 48.0\,ms A9 time; the dense-matrix NumPy version needs 340\,ms). End-to-end, the Python driver dominates: it adds about 0.75\,ms of
+MMIO writes and polling, so the end-to-end speed-up is 59--90$\times$. The PL latency grows linearly with $T$, while the A9 time grows
+sub-linearly, because event-driven software skips silent neurons and the hardware scans every tile.
+
+\begin{table}[t]
+\caption{Latency per image, W8 (A9: 100 images; PL/e2e: median of 1000)}
+\label{tab:speed}
+\centering\footnotesize
+\begin{tabular}{rrrrrr}
+\toprule
+$T$ & A9 (ms) & PL (ms) & e2e (ms) & PL$\times$ & e2e$\times$ \\
+\midrule
+25  & 52.4  & 0.115 & 0.889 & 456 & 58.9 \\
+50  & 76.3  & 0.229 & 1.053 & 333 & 72.5 \\
+100 & 125.7 & 0.458 & 1.401 & 275 & 89.7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Accuracy--latency--bit-width sweep}
+Because $T$ and the weight memory are runtime state, we evaluate 15 points on one bitstream: weight width
+$b\in\{8,6,4,3,2\}$ (PTQ, scale 64) $\times$ $T\in\{25,50,100\}$ (Fig.~\ref{fig:sweep}, Table~\ref{tab:sweep}).
+Each point recompiles the weights on the host, reloads the weight memory and sets \texttt{NUM\_STEPS}. The whole sweep,
+15{,}000 board inferences plus the A9 timing runs, takes under two minutes. Board and golden predictions agree on every image at every point.
+The board accuracy on 1000 images differs from the 10k golden figure only through the image subset.
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.82\textwidth]{figures/acc_vs_latency.png}
+\caption{Accuracy vs.\ PL latency for weight widths W2--W8 (golden model, 10k test images; the board agrees on every one of the first 1000 images at all 15 points).
+The network was trained at $T{=}25$ only; other $T$ change only the \texttt{NUM\_STEPS} register.}
+\label{fig:sweep}
+\end{figure*}
+
+\begin{table*}[t]
+\caption{Full sweep on one bitstream: golden model (10k images) and board (first 1000 images). PL cycles equal the model $64+T(449+8)$ at every point.}
+\label{tab:sweep}
+\centering\footnotesize
+\begin{tabular}{r|rrr|rrr|rrr}
+\toprule
+ & \multicolumn{3}{c|}{$T=25$ (0.115 ms PL)} & \multicolumn{3}{c|}{$T=50$ (0.229 ms PL)} & \multicolumn{3}{c}{$T=100$ (0.458 ms PL)} \\
+Weights & golden & board & agree & golden & board & agree & golden & board & agree \\
+\midrule
+W8 & 95.72 & 95.8 & 100\% & 96.09 & 95.6 & 100\% & 96.04 & 95.5 & 100\% \\
+W6 & 95.72 & 95.8 & 100\% & 96.09 & 95.6 & 100\% & 96.04 & 95.5 & 100\% \\
+W4 & 94.87 & 94.4 & 100\% & 95.28 & 94.6 & 100\% & 95.12 & 94.5 & 100\% \\
+W3 & 93.20 & 93.4 & 100\% & 94.12 & 93.7 & 100\% & 93.98 & 93.7 & 100\% \\
+W2 & 9.90 & 8.7 & 100\% & 48.40 & 49.0 & 100\% & 75.90 & 77.8 & 100\% \\
+\midrule
+e2e (ms) & \multicolumn{3}{c|}{0.84--0.89} & \multicolumn{3}{c|}{1.02--1.05} & \multicolumn{3}{c}{1.39--1.40} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+Four observations stand out:
+\begin{enumerate}
+\item \textbf{W8 and W6 are identical.} With scale 64 the largest weight magnitude is 23, which fits in 6 bits, so the clip
+      never acts. The int8 datapath therefore has two spare bits at this scale.
+\item \textbf{Graceful degradation to 3 bits.} W4 costs 0.8--0.9 points and W3 2--2.5 points, without any retraining.
+\item \textbf{W2 collapses but recovers with time.} With weights in $\{-2,\dots,1\}$ most neurons need many timesteps to reach $\theta=64$.
+      Accuracy rises from 9.9\% ($T{=}25$) to 48.4\% and 75.9\%, a direct latency-for-accuracy trade.
+\item \textbf{Longer runs help only slightly.} $T{=}50$ adds 0.4 points at W8 and $T{=}100$ adds nothing more, because the
+      network was trained at $T{=}25$. $T{=}25$ is the efficient operating point for this model.
+\end{enumerate}
+
+\subsection{Comparison with the reference paper}
+Table~\ref{tab:paper} puts our $T{=}100$ point next to Fig.~3 of~\cite{fan2025}. Latency is 12\% lower (0.458 vs.\ 0.52\,ms), because
+our pipeline issues one tile per clock with only 8 drain cycles per timestep.
+The estimated PL power is 0.230\,W: 0.143\,W device static plus 0.087\,W dynamic, of which the SNN IP accounts for 0.080\,W.
+This gives 0.105\,mJ per image (1.04\,nJ per synapse) against the paper's 0.198\,mJ (1.95\,nJ). Counting only the SNN IP's dynamic power
+gives 0.037\,mJ.
+The comparison has two caveats: both sides use vectorless estimates, and the devices differ (XC7Z020 PL vs.\ Artix-7 XC7A35T).
+The Zynq PS alone is estimated at 1.53\,W, so a board-level figure would be dominated by the processor, not the accelerator (Table~\ref{tab:power}).
+Within the PL, BRAM is the largest dynamic consumer (0.036\,W), ahead of signals, clocks and logic.
+The weight memory is read in full on every tile, so it is also what tile skipping (Section~\ref{sec:sparsity}) would save.
+
+\begin{table}[t]
+\caption{Vivado post-route power estimate (vectorless, confidence medium)}
+\label{tab:power}
+\centering\footnotesize
+\begin{tabular}{lr}
+\toprule
+Component & Power (W) \\
+\midrule
+PS7 (Cortex-A9, DDR, peripherals) & 1.526 \\
+Device static & 0.143 \\
+PL block RAM & 0.036 \\
+PL clocks & 0.020 \\
+PL signals & 0.018 \\
+PL slice logic & 0.013 \\
+\midrule
+Total on-chip & 1.756 \\
+PL total (static + dynamic) & 0.230 \\
+\quad of which \texttt{snn\_axi\_0} & 0.080 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\caption{784-128-10 SNN at $T{=}100$: ours vs.\ paper Fig.~3}
+\label{tab:paper}
+\centering\footnotesize
+\begin{tabular}{lrr}
+\toprule
+ & Paper~\cite{fan2025} & Ours \\
+\midrule
+Board / device & Basys3 / XC7A35T & PYNQ-Z2 / XC7Z020 \\
+Clock, weights & 100 MHz, int8 & 100 MHz, int8 \\
+Synapses & 101,632 & 101,632 \\
+Latency (ms/img) & 0.52 (sim.) & 0.458 (measured) \\
+SNN LUT / BRAM & 6,358 / 40.5 & 6,099 / 40 \\
+Power (W, Vivado est.) & 0.381 & 0.230 (PL) \\
+Energy (mJ/img) & 0.198 & 0.105 \\
+Energy/synapse (nJ) & 1.95 & 1.04 \\
+Accuracy & -- & 96.04\% (10k) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Comparison with an equal-size QNN}
+A full FINN~\cite{umuroglu2017} hardware build was not possible in the project window: it needs Docker and a Linux Vivado/Vitis HLS installation,
+and only a Windows Vivado was available. We therefore report a software-only QNN baseline. The same 784-128-10 bias-free MLP with ReLU
+is trained with Brevitas~\cite{brevitas} quantization-aware training, using the same optimizer, batch size, learning rate and number of epochs as the SNN
+(Table~\ref{tab:qnn}).
+
+\begin{table}[t]
+\caption{Equal-size 784-128-10 networks, 10k MNIST test accuracy (\%). Same optimizer, batch, learning rate and seed.}
+\label{tab:qnn}
+\centering\footnotesize
+\begin{tabular}{llrrr}
+\toprule
+Model & Quant. & 3 ep. & 10 ep. & W kbit \\
+\midrule
+MLP (ReLU), float & -- & 94.92 & 97.40 & 3,252 \\
+QNN W8A8 & QAT & 94.96 & 97.36 & 813 \\
+QNN W4A4 & QAT & 94.64 & 97.24 & 407 \\
+QNN W2A2 & QAT & 92.18 & 95.83 & 203 \\
+\midrule
+SNN $T{=}25$, float & -- & 95.77 & -- & 3,252 \\
+SNN $T{=}25$, W8 & PTQ & 95.72 & -- & 813 \\
+SNN $T{=}25$, W4 & PTQ & 94.87 & -- & 407 \\
+SNN $T{=}50$, W3 & PTQ & 94.12 & -- & 305 \\
+SNN $T{=}100$, W2 & PTQ & 75.90 & -- & 203 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+With the same 3-epoch budget, the SNN (95.72\% at W8) is on par with the QNN; it is even 0.8 points above it. This should not be read as an SNN advantage.
+The MLP is simply under-trained at this learning rate: after 10 epochs it reaches 97.40\% float and 97.36\% at W8A8. We did not retrain the SNN for 10 epochs,
+because BPTT over 25 timesteps makes each SNN epoch far more expensive, so the comparison at convergence remains open.
+The clearer difference is at low precision. With QAT, the QNN keeps 95.83\% at W2A2, while our post-training-quantized SNN drops to 9.9--75.9\% at W2.
+That gap is a property of PTQ versus QAT rather than of spiking versus non-spiking networks, and it motivates QAT for the SNN as future work.
+
+Per image, the QNN needs exactly 101,632 MACs, independent of the input. Our SNN hardware performs $T\cdot N_\text{tiles}=11{,}225$ tile
+operations of 256 gated additions each at $T{=}25$, regardless of spike activity. The accelerator does not yet exploit sparsity,
+which the next subsection quantifies.
+
+\subsection{Spike sparsity and the cost of dense tile scanning}\label{sec:sparsity}
+Like the reference design, our core visits every tile in every timestep. To measure how much work this wastes, we instrument the
+bit-exact golden model on 1000 test images (W8) and record two quantities. The first is the firing rate per layer. The second is the
+fraction of non-null tiles whose input block contained at least one spike in the previous timestep; only those tiles change any membrane potential.
+We then estimate the cycles of a scheduler that issues only those tiles. It still issues the 49 null input tiles, one placeholder per output
+block with no active tile (so that its neurons still integrate and reset), and the 8 drain cycles.
+
+\begin{table}[t]
+\caption{Spike activity (golden model, 1000 images, W8) and estimated latency with tile skipping (analytical, not built)}
+\label{tab:sparsity}
+\centering\footnotesize
+\begin{tabular}{rrrrrrr}
+\toprule
+ & \multicolumn{3}{c}{Firing rate (\%)} & Active & \multicolumn{2}{c}{PL ms} \\
+$T$ & in & hid. & out & tiles & dense & skip \\
+\midrule
+25  & 6.9 & 9.7 & 3.0 & 31.4\% & 0.115 & 0.047 \\
+50  & 7.2 & 9.8 & 3.5 & 31.7\% & 0.229 & 0.094 \\
+100 & 7.2 & 10.1 & 3.6 & 32.5\% & 0.458 & 0.190 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:sparsity} shows that fewer than 10\% of neurons fire in a given timestep and only about 31\% of the synaptic tiles see any input spike.
+A tile-skipping scheduler would therefore cut PL latency by about 2.4$\times$, to roughly 0.19\,ms at $T{=}100$, which is 2.7$\times$ below the paper's 0.52\,ms.
+It would also remove the corresponding BRAM reads, the largest PL dynamic power term.
+The hardware cost should be small: a 58-bit ``block active'' vector written in S5, and a tile fetcher that skips entries whose input block is silent.
+The estimate assumes that skipped entries cost no cycle, for example because the fetcher looks several entries ahead. A simpler one-entry-per-cycle scan would save less.
+We did not build this scheduler within the project window, so these numbers are a model-based estimate, not a measured result.
+
+% =====================================================================
+\section{Discussion}
+\textbf{What reproduced.} The paper's central claims hold on a different board with an independent implementation. A tile-compiled 784-128-10 SNN
+fits in about 6k LUTs and 40 BRAMs with no DSPs and runs in about 0.5\,ms per image at $T{=}100$. Our implementation is somewhat smaller and faster,
+mainly because the Zynq's hard ARM core replaces the MicroBlaze.
+
+\textbf{What we learned.} (i) Bit-exactness pays off. Because the RTL, the golden model and the training forward pass share one
+specification (Eq.~\ref{eq:if}, including the strict comparison and the one-step synaptic delay), every board run can be checked image by image,
+not only by accuracy. (ii) Timing problems in HLS-free RTL come from innocuous-looking loops. A ``for'' accumulation became a 37-level
+adder chain. (iii) Runtime registers for $T$ and the threshold made the whole design-space sweep a 2-minute board run instead of 15 bitstream builds.
+
+\textbf{Limitations.} Quantization is post-training only. QAT for the SNN would likely recover most of the W3/W2 loss.
+Energy is a vectorless Vivado estimate, not a measurement. The SNN was trained at a single $T$. The board accuracy uses 1000 of the
+10k test images, although bit-exact agreement makes the 10k golden figure representative. The QNN baseline is software-only.
+
+% =====================================================================
+\section{Conclusion}
+We reproduced an open-source low-end-FPGA SNN framework on the PYNQ-Z2 with an independent compiler and RTL accelerator.
+The board is bit-exact with the software model at all 15 tested operating points. It reaches 95.8\% MNIST accuracy at 0.115\,ms per image ($T{=}25$),
+and 0.458\,ms at the paper's $T{=}100$ point (paper: 0.52\,ms), with comparable resources and about half the estimated energy.
+Instrumenting the golden model shows that only about 31\% of tiles receive any spike. Activity-driven tile skipping is therefore
+the most promising next step, with an estimated 2.4$\times$ lower latency on the same resources.
+Other future work: QAT for low-bit SNNs, a measured (not estimated) power figure and a FINN hardware baseline.
+
+\section*{Reproducibility}
+\sloppy
+All numbers in this report are regenerated from the repository (Makefile targets run in WSL):
+\texttt{make train compile golden sim hw deploy board-eval} for the baseline,
+\texttt{scripts/sweep\_golden.sh} and \texttt{scripts/board\_sweep.sh} for the sweep,
+\texttt{sw/scripts/sweep\_report.py} for Tables~\ref{tab:speed}--\ref{tab:sweep} and Fig.~\ref{fig:sweep},
+\texttt{sw/scripts/activity.py} for Table~\ref{tab:sparsity} and \texttt{qnn\_d3/train\_qnn.py} for Table~\ref{tab:qnn}.
+Bitstream SHA-256: \texttt{65fc2322\ldots d8da7f9}.
+
+\section*{Team Contributions}
+Chang Tsung-Yu: [role]. Chan Yi-Hsuan: [role]. Cheng Chia-En: [role].
+Code: \url{https://github.com/bugfish-1231/pynq-SNN-D7}.
+
+\begin{thebibliography}{99}
+\bibitem{davies2018} M. Davies \emph{et al.}, ``Loihi: A neuromorphic manycore processor with on-chip learning,'' \emph{IEEE Micro}, vol.~38, no.~1, pp.~82--99, 2018.
+\bibitem{akopyan2015} F. Akopyan \emph{et al.}, ``TrueNorth: Design and tool flow of a 65 mW 1 million neuron programmable neurosynaptic chip,'' \emph{IEEE Trans. Comput.-Aided Design Integr. Circuits Syst.}, vol.~34, no.~10, pp.~1537--1557, 2015.
+\bibitem{li2023firefly} J. Li, G. Shen, D. Zhao, Q. Zhang, and Y. Zeng, ``Firefly: A high-throughput hardware accelerator for spiking neural networks with efficient DSP and memory optimization,'' \emph{IEEE Trans. VLSI Syst.}, vol.~31, no.~8, pp.~1178--1191, 2023.
+\bibitem{panchapakesan2021} S. Panchapakesan, Z. Fang, and J. Li, ``SyncNN: Evaluating and accelerating spiking neural networks on FPGAs,'' in \emph{Proc. FPL}, 2021, pp.~286--293.
+\bibitem{han2020} J. Han, Z. Li, W. Zheng, and Y. Zhang, ``Hardware implementation of spiking neural networks on FPGA,'' \emph{Tsinghua Sci. Technol.}, vol.~25, no.~4, pp.~479--486, 2020.
+\bibitem{carpegna2022} A. Carpegna, A. Savino, and S. Di Carlo, ``Spiker: An FPGA-optimized hardware accelerator for spiking neural networks,'' in \emph{Proc. IEEE ISVLSI}, 2022, pp.~14--19.
+\bibitem{carpegna2024} A. Carpegna, A. Savino, and S. Di Carlo, ``Spiker+: A framework for the generation of efficient spiking neural networks FPGA accelerators for inference at the edge,'' \emph{IEEE Trans. Emerg. Topics Comput.}, 2024.
+\bibitem{plank2022} J. S. Plank \emph{et al.}, ``The case for RISP: A reduced instruction spiking processor,'' arXiv, 2022.
+\bibitem{maheshwari2023} D. Maheshwari \emph{et al.}, ``An FPGA-based neuromorphic processor with all-to-all connectivity,'' in \emph{Proc. IEEE ICRC}, 2023, pp.~1--5.
+\bibitem{fan2025} A. Fan and S. D. Levy, ``A robust, open-source framework for spiking neural networks on low-end FPGAs,'' arXiv:2507.07284v2, 2025.
+\bibitem{eshraghian2023} J. K. Eshraghian \emph{et al.}, ``Training spiking neural networks using lessons from deep learning,'' \emph{Proc. IEEE}, vol.~111, no.~9, pp.~1016--1054, 2023.
+\bibitem{neftci2019} E. O. Neftci, H. Mostafa, and F. Zenke, ``Surrogate gradient learning in spiking neural networks,'' \emph{IEEE Signal Process. Mag.}, vol.~36, no.~6, pp.~51--63, 2019.
+\bibitem{umuroglu2017} Y. Umuroglu \emph{et al.}, ``FINN: A framework for fast, scalable binarized neural network inference,'' in \emph{Proc. ACM/SIGDA FPGA}, 2017, pp.~65--74.
+\bibitem{brevitas} A. Pappalardo, ``Xilinx/brevitas,'' 2023. [Online]. Available: https://github.com/Xilinx/brevitas
+\bibitem{lecun1998} Y. LeCun, L. Bottou, Y. Bengio, and P. Haffner, ``Gradient-based learning applied to document recognition,'' \emph{Proc. IEEE}, vol.~86, no.~11, pp.~2278--2324, 1998.
+\end{thebibliography}
+
+\end{document}

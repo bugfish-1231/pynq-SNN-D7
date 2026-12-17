@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SNN on PYNQ-Z2 — live digit demo</title>
+<style>
+  :root {
+    --surface: #ffffff; --page: #f5f6f8; --ink: #1f1f1f; --ink-2: #5f6368; --rule: #e3e5e8;
+    --series-1: #257de0; --bar-rest: #c4c9d0; --good: #0b7a28; --bad: #c62828;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--page); }
+  header { padding: 18px 28px 6px; }
+  h1 { font-size: 20px; margin: 0; }
+  header p { margin: 2px 0 0; color: var(--ink-2); font-size: 13px; }
+  main { display: grid; grid-template-columns: 330px 1fr; gap: 20px; padding: 14px 28px 28px; max-width: 1080px; }
+  .card { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 16px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-2); margin: 0 0 10px; font-weight: 600; }
+  canvas#pad { width: 280px; height: 280px; background: #000; border-radius: 8px; touch-action: none; cursor: crosshair; display: block; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  button { font: inherit; padding: 7px 14px; border-radius: 7px; border: 1px solid var(--rule); background: #fff; cursor: pointer; }
+  button.primary { background: var(--series-1); border-color: var(--series-1); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 6px 11px; }
+  .seg button[aria-pressed="true"] { background: var(--ink); color: #fff; }
+  .hint { color: var(--ink-2); font-size: 12.5px; margin-top: 8px; }
+  .result { display: grid; grid-template-columns: 120px 1fr; gap: 18px; align-items: start; }
+  .big { font-size: 84px; font-weight: 700; line-height: 1; text-align: center; font-variant-numeric: tabular-nums; }
+  .biglabel { text-align: center; color: var(--ink-2); font-size: 12px; }
+  canvas#preview { width: 112px; height: 112px; image-rendering: pixelated; background: #000; border-radius: 6px; display: block; margin: 10px auto 2px; }
+  .chart { position: relative; }
+  svg text { font-size: 12px; fill: var(--ink); font-variant-numeric: tabular-nums; }
+  svg text.axis { fill: var(--ink-2); }
+  .tip { position: absolute; pointer-events: none; background: var(--ink); color: #fff; font-size: 12px; padding: 4px 8px; border-radius: 5px; opacity: 0; transition: opacity .1s; white-space: nowrap; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 14px; }
+  .stat { border: 1px solid var(--rule); border-radius: 8px; padding: 8px 10px; }
+  .stat .v { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .stat .k { font-size: 12px; color: var(--ink-2); }
+  .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 999px; border: 1px solid currentColor; }
+  .badge.ok { color: var(--good); } .badge.no { color: var(--bad); }
+  .meta { color: var(--ink-2); font-size: 13px; margin-top: 10px; }
+  .err { color: var(--bad); font-size: 13px; min-height: 18px; margin-top: 6px; }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } .stats { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Spiking neural network on the PYNQ-Z2 FPGA</h1>
+  <p>784-128-10 integrate-and-fire SNN · 449 tiles · 100 MHz · every run is checked against the bit-exact software model on the ARM A9</p>
+</header>
+<main>
+  <section class="card">
+    <h2>Draw a digit (0–9)</h2>
+    <canvas id="pad" width="280" height="280" aria-label="drawing pad"></canvas>
+    <div class="row">
+      <button class="primary" id="go">Classify</button>
+      <button id="clear">Clear</button>
+      <button id="sample">MNIST test image</button>
+    </div>
+    <div class="row">
+      <span style="font-size:13px;color:var(--ink-2)">Timesteps T</span>
+      <div class="seg" role="group" aria-label="timesteps">
+        <button data-t="25" aria-pressed="true">25</button>
+        <button data-t="50" aria-pressed="false">50</button>
+        <button data-t="100" aria-pressed="false">100</button>
+      </div>
+    </div>
+    <div class="hint">Draw large and centred. Classification runs automatically when you lift the pen.</div>
+    <div class="err" id="err"></div>
+  </section>
+
+  <section class="card">
+    <h2>FPGA result</h2>
+    <div class="result">
+      <div>
+        <div class="big" id="pred">–</div>
+        <div class="biglabel" id="predlabel">prediction</div>
+        <canvas id="preview" width="28" height="28" aria-label="28 by 28 input seen by the network"></canvas>
+        <div class="biglabel">28×28 input</div>
+      </div>
+      <div>
+        <div class="chart" id="chart"></div>
+        <div class="row" style="margin-top:6px"><span id="badge"></span></div>
+      </div>
+    </div>
+    <div class="stats">
+      <div class="stat"><div class="v" id="pl">–</div><div class="k">PL latency (ms)</div></div>
+      <div class="stat"><div class="v" id="e2e">–</div><div class="k">End-to-end (ms)</div></div>
+      <div class="stat"><div class="v" id="a9">–</div><div class="k">ARM A9 software (ms)</div></div>
+      <div class="stat"><div class="v" id="spd">–</div><div class="k">PL speed-up vs A9</div></div>
+    </div>
+    <div class="meta" id="meta"></div>
+  </section>
+</main>
+
+<script>
+const pad = document.getElementById('pad'), ctx = pad.getContext('2d');
+let T = 25, drawing = false, dirty = false, busy = false, last = null;
+
+function clearPad() { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 280, 280); dirty = false; }
+clearPad();
+ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 20;
+
+function pos(e) { const r = pad.getBoundingClientRect(); return [(e.clientX - r.left) * 280 / r.width, (e.clientY - r.top) * 280 / r.height]; }
+pad.addEventListener('pointerdown', e => { drawing = true; last = pos(e); pad.setPointerCapture(e.pointerId);
+  ctx.beginPath(); ctx.arc(last[0], last[1], 10, 0, 7); ctx.fillStyle = '#fff'; ctx.fill(); dirty = true; });
+pad.addEventListener('pointermove', e => { if (!drawing) return; const p = pos(e);
+  ctx.beginPath(); ctx.moveTo(last[0], last[1]); ctx.lineTo(p[0], p[1]); ctx.stroke(); last = p; dirty = true; });
+pad.addEventListener('pointerup', () => { if (drawing) { drawing = false; classify(); } });
+
+document.getElementById('clear').onclick = () => { clearPad(); };
+document.getElementById('go').onclick = () => classify();
+document.getElementById('sample').onclick = () => call('/sample', { steps: T }, true);
+document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
+  T = +b.dataset.t; document.querySelectorAll('.seg button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  if (dirty) classify();
+});
+
+function classify() { if (!dirty) return; call('/predict', { steps: T, png: pad.toDataURL('image/png') }, false); }
+
+async function call(path, body, isSample) {
+  if (busy) return; busy = true;
+  const err = document.getElementById('err'); err.textContent = '';
+  try {
+    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    if (isSample) drawSampleOnPad(j.image);
+    show(j);
+  } catch (e) { err.textContent = 'Error: ' + e.message; }
+  busy = false;
+}
+
+function drawSampleOnPad(img) {   // show the MNIST image on the pad, upscaled
+  const c = document.createElement('canvas'); c.width = c.height = 28;
+  putImage(c, img); ctx.imageSmoothingEnabled = false; clearPad(); ctx.drawImage(c, 0, 0, 280, 280); dirty = false;
+}
+function putImage(canvas, img) {   // img: 784 int8 values, 0..64 (scale 64)
+  const c = canvas.getContext('2d'), d = c.createImageData(28, 28);
+  for (let i = 0; i < 784; i++) { const v = Math.max(0, Math.min(255, Math.round(img[i] * 255 / 64)));
+    d.data[4*i] = d.data[4*i+1] = d.data[4*i+2] = v; d.data[4*i+3] = 255; }
+  c.putImageData(d, 0, 0);
+}
+
+function show(j) {
+  document.getElementById('pred').textContent = j.pred;
+  document.getElementById('predlabel').textContent = j.label == null ? 'prediction' : `prediction (label ${j.label})`;
+  putImage(document.getElementById('preview'), j.image);
+  document.getElementById('pl').textContent = j.pl_ms.toFixed(3);
+  document.getElementById('e2e').textContent = j.e2e_ms.toFixed(2);
+  document.getElementById('a9').textContent = j.a9_ms.toFixed(1);
+  document.getElementById('spd').textContent = Math.round(j.a9_ms / j.pl_ms) + '×';
+  document.getElementById('badge').innerHTML = j.agree
+    ? '<span class="badge ok">✓ board = golden model (bit-exact)</span>'
+    : `<span class="badge no">✗ mismatch: golden predicts ${j.golden_pred}</span>`;
+  document.getElementById('meta').textContent =
+    `T = ${j.steps} · ${j.pl_cycles.toLocaleString()} PL cycles · this session: ${j.session.agree}/${j.session.n} runs bit-exact`;
+  bars(j.counts, j.pred);
+}
+
+function bars(counts, pred) {   // output spike counts per class; predicted class highlighted
+  const W = 440, H = 190, padL = 6, padB = 22, padT = 18, n = 10, gap = 2;
+  const max = Math.max(1, ...counts), bw = (W - padL) / n;
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="output spike counts per class">`;
+  s += `<line x1="${padL}" x2="${W}" y1="${H-padB}" y2="${H-padB}" stroke="#c9cdd2"/>`;
+  counts.forEach((c, i) => {
+    const h = (H - padB - padT) * c / max, x = padL + i * bw + gap, w = bw - 2 * gap, y = H - padB - h;
+    const fill = i === pred ? 'var(--series-1)' : 'var(--bar-rest)';
+    if (h > 0) s += `<path d="M${x},${H-padB} V${y+Math.min(4,h)} q0,-${Math.min(4,h)} ${Math.min(4,w/2)},-${Math.min(4,h)} H${x+w-Math.min(4,w/2)} q${Math.min(4,w/2)},0 ${Math.min(4,w/2)},${Math.min(4,h)} V${H-padB} Z" fill="${fill}"/>`;
+    s += `<rect x="${padL + i*bw}" y="0" width="${bw}" height="${H}" fill="transparent" data-i="${i}" data-c="${c}"/>`;
+    if (i === pred || c === max) s += `<text x="${x + w/2}" y="${y - 4}" text-anchor="middle">${c}</text>`;
+    s += `<text class="axis" x="${x + w/2}" y="${H - 6}" text-anchor="middle">${i}</text>`;
+  });
+  s += '</svg><div class="tip" id="tip"></div>';
+  const el = document.getElementById('chart'); el.innerHTML = s;
+  const tip = el.querySelector('#tip');
+  el.querySelectorAll('rect[data-i]').forEach(r => {
+    r.addEventListener('mousemove', e => { const b = el.getBoundingClientRect();
+      tip.textContent = `class ${r.dataset.i}: ${r.dataset.c} output spikes`; tip.style.opacity = 1;
+      tip.style.left = (e.clientX - b.left + 10) + 'px'; tip.style.top = (e.clientY - b.top - 28) + 'px'; });
+    r.addEventListener('mouseleave', () => tip.style.opacity = 0);
+  });
+}
+bars(new Array(10).fill(0), -1);
+</script>
+</body>
+</html>

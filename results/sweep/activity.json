@@ -1,0 +1,43 @@
+{
+  "n": 1000,
+  "num_tiles": 449,
+  "null_tiles": 49,
+  "points": [
+    {
+      "steps": 25,
+      "spike_rate_per_layer": [
+        0.069,
+        0.0968,
+        0.0303
+      ],
+      "active_tile_frac": 0.3136,
+      "dense_cycles": 11489,
+      "skip_cycles_mean": 4674,
+      "skip_speedup": 2.46
+    },
+    {
+      "steps": 50,
+      "spike_rate_per_layer": [
+        0.0716,
+        0.0984,
+        0.035
+      ],
+      "active_tile_frac": 0.3165,
+      "dense_cycles": 22914,
+      "skip_cycles_mean": 9350,
+      "skip_speedup": 2.45
+    },
+    {
+      "steps": 100,
+      "spike_rate_per_layer": [
+        0.072,
+        0.1009,
+        0.0359
+      ],
+      "active_tile_frac": 0.3252,
+      "dense_cycles": 45764,
+      "skip_cycles_mean": 18973,
+      "skip_speedup": 2.41
+    }
+  ]
+}

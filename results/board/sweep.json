@@ -1,0 +1,151 @@
+{
+  "timestamp": "2026-12-17T05:36:05.600350+00:00",
+  "bit_sha256": "65fc23221d98da41e0d5f2d87fa160d9cd24ea085d8bffbfc5708754bd8da7f9",
+  "kernel": "6.6.10-xilinx-v2024.1-g3c0eca68c652",
+  "points": [
+    {
+      "wbits": 8,
+      "steps": 25,
+      "n": 1000,
+      "board_acc": 95.8,
+      "pl_cycles": 11489,
+      "pl_latency_ms": 0.11489,
+      "e2e_latency_ms": 0.8889689999023176,
+      "a9_sw_latency_ms": 52.39326988999892,
+      "speedup_pl_vs_a9": 456.02985368612514,
+      "speedup_e2e_vs_a9": 58.937116925062675
+    },
+    {
+      "wbits": 8,
+      "steps": 50,
+      "n": 1000,
+      "board_acc": 95.6,
+      "pl_cycles": 22914,
+      "pl_latency_ms": 0.22913999999999998,
+      "e2e_latency_ms": 1.052664999974695,
+      "a9_sw_latency_ms": 76.28310961000125,
+      "speedup_pl_vs_a9": 332.9104897006252,
+      "speedup_e2e_vs_a9": 72.46665331500051
+    },
+    {
+      "wbits": 8,
+      "steps": 100,
+      "n": 1000,
+      "board_acc": 95.5,
+      "pl_cycles": 45764,
+      "pl_latency_ms": 0.45764,
+      "e2e_latency_ms": 1.4006860000108645,
+      "a9_sw_latency_ms": 125.6592264599999,
+      "speedup_pl_vs_a9": 274.58095109693187,
+      "speedup_e2e_vs_a9": 89.71263113861723
+    },
+    {
+      "wbits": 6,
+      "steps": 25,
+      "n": 1000,
+      "board_acc": 95.8,
+      "pl_cycles": 11489,
+      "pl_latency_ms": 0.11489,
+      "e2e_latency_ms": 0.8523815000671675
+    },
+    {
+      "wbits": 6,
+      "steps": 50,
+      "n": 1000,
+      "board_acc": 95.6,
+      "pl_cycles": 22914,
+      "pl_latency_ms": 0.22913999999999998,
+      "e2e_latency_ms": 1.0320059999457953
+    },
+    {
+      "wbits": 6,
+      "steps": 100,
+      "n": 1000,
+      "board_acc": 95.5,
+      "pl_cycles": 45764,
+      "pl_latency_ms": 0.45764,
+      "e2e_latency_ms": 1.3908120000678537
+    },
+    {
+      "wbits": 4,
+      "steps": 25,
+      "n": 1000,
+      "board_acc": 94.39999999999999,
+      "pl_cycles": 11489,
+      "pl_latency_ms": 0.11489,
+      "e2e_latency_ms": 0.8397725000577339
+    },
+    {
+      "wbits": 4,
+      "steps": 50,
+      "n": 1000,
+      "board_acc": 94.6,
+      "pl_cycles": 22914,
+      "pl_latency_ms": 0.22913999999999998,
+      "e2e_latency_ms": 1.0264800000641117
+    },
+    {
+      "wbits": 4,
+      "steps": 100,
+      "n": 1000,
+      "board_acc": 94.5,
+      "pl_cycles": 45764,
+      "pl_latency_ms": 0.45764,
+      "e2e_latency_ms": 1.402654999992592
+    },
+    {
+      "wbits": 3,
+      "steps": 25,
+      "n": 1000,
+      "board_acc": 93.4,
+      "pl_cycles": 11489,
+      "pl_latency_ms": 0.11489,
+      "e2e_latency_ms": 0.8513970000194604
+    },
+    {
+      "wbits": 3,
+      "steps": 50,
+      "n": 1000,
+      "board_acc": 93.7,
+      "pl_cycles": 22914,
+      "pl_latency_ms": 0.22913999999999998,
+      "e2e_latency_ms": 1.0237659998892923
+    },
+    {
+      "wbits": 3,
+      "steps": 100,
+      "n": 1000,
+      "board_acc": 93.7,
+      "pl_cycles": 45764,
+      "pl_latency_ms": 0.45764,
+      "e2e_latency_ms": 1.3999564998812275
+    },
+    {
+      "wbits": 2,
+      "steps": 25,
+      "n": 1000,
+      "board_acc": 8.7,
+      "pl_cycles": 11489,
+      "pl_latency_ms": 0.11489,
+      "e2e_latency_ms": 0.8550860000013927
+    },
+    {
+      "wbits": 2,
+      "steps": 50,
+      "n": 1000,
+      "board_acc": 49.0,
+      "pl_cycles": 22914,
+      "pl_latency_ms": 0.22913999999999998,
+      "e2e_latency_ms": 1.026674000058847
+    },
+    {
+      "wbits": 2,
+      "steps": 100,
+      "n": 1000,
+      "board_acc": 77.8,
+      "pl_cycles": 45764,
+      "pl_latency_ms": 0.45764,
+      "e2e_latency_ms": 1.4021850000744962
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "seed": 0,
+  "epochs": 10,
+  "results": [
+    {
+      "config": "float",
+      "wbits": null,
+      "abits": null,
+      "epochs": 10,
+      "test_acc": 97.4,
+      "train_s": 35.7,
+      "macs_per_img": 101632,
+      "weight_kbit": 3252.224
+    },
+    {
+      "config": "8x8",
+      "wbits": 8,
+      "abits": 8,
+      "epochs": 10,
+      "test_acc": 97.36,
+      "train_s": 57.7,
+      "macs_per_img": 101632,
+      "weight_kbit": 813.056
+    },
+    {
+      "config": "4x4",
+      "wbits": 4,
+      "abits": 4,
+      "epochs": 10,
+      "test_acc": 97.24,
+      "train_s": 60.0,
+      "macs_per_img": 101632,
+      "weight_kbit": 406.528
+    },
+    {
+      "config": "2x2",
+      "wbits": 2,
+      "abits": 2,
+      "epochs": 10,
+      "test_acc": 95.83,
+      "train_s": 56.3,
+      "macs_per_img": 101632,
+      "weight_kbit": 203.264
+    }
+  ]
+}

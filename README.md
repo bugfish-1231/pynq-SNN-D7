@@ -87,20 +87,27 @@ make board-eval                  # 1000 張：board acc、sim acc、agreement、
 * PL latency：讀 `CYCLES` 暫存器（PL 端計數，主要數據），/100 MHz。
 * End-to-end：Python `perf_counter`（含寫 input 與 polling，只當參考）。
 * A9 baseline：同一份 `golden.py` 在 A9 上跑 batch=1（numpy）。
-* Power（Week 3）：USB 電表量板子總功耗（idle vs 連續推論），E/img = ΔP × latency；
-  另附 Vivado `report_power` 當估計值。
+* Power / energy：沒有 USB 電表，PYNQ-Z2 也沒有 rail monitor → 用 Vivado post-route（vectorless）
+  `report_power` 估計值 × 實測 PL latency。論文 0.198 mJ 也是這樣算的（0.381 W × 0.52 ms）。報告一律標「estimate」。
 
-## 5. Week 3 sweep（不需重建 bitstream）
+## 5. Week 3 sweep + 報告（同一個 bitstream，不需重建）
 
 ```bash
-make compile SCALE=127 WBITS=8 && make golden    # 精度 vs 量化 scale
-make compile WBITS=4 && make golden              # 4-bit 權重
-make train STEPS=100 && make compile             # 重現論文 T=100（理論 0.458 ms vs 論文 0.52 ms）
-.venv/bin/python sw/scripts/compile_model.py --skip-zero-tiles   # 略過全 0 tile → 少 cycle
+bash scripts/sweep_golden.sh                 # WBITS 8/6/4（+ WBITS_LIST="3 2"）× T 25/50/100，golden 10k → results/sweep/
+make deploy && rsync -a build/compiled_w* xilinx@192.168.2.99:/home/xilinx/snn/build/
+bash scripts/board_sweep.sh                  # 校正板子時鐘 + 板上 15 點 × 1000 張（需輸入 sudo 密碼）
+.venv/bin/python sw/scripts/sweep_report.py  # → results/sweep/summary.{md,json}, report/figures/acc_vs_latency.png
+.venv/bin/python sw/scripts/activity.py      # 脈衝稀疏度 + tile-skipping 延遲估計 → results/sweep/activity.json
+.venv/bin/python qnn_d3/train_qnn.py         # 同尺寸 QNN (Brevitas QAT, 僅軟體) → qnn_d3/results/
+cd report && latexmk -pdf main.tex           # IEEE 報告
 ```
-板上改 `NUM_STEPS`/`THRESH` 即可，同一個 bitstream。
+結果：15 點全部 board = golden（100%），W8 T=100 = 96.04% / 0.458 ms；最終表見 `docs/reports/final_results.md`。
 
-## 6. 常見問題
+## 6. Live demo（手繪數字）
+
+`make demo-start` → 瀏覽器開 http://192.168.2.99:8080 → `make demo-stop`。完整步驟、講稿與備案見 [docs/demo.md](docs/demo.md)。
+
+## 7. 常見問題
 
 * **Timing 不過 100 MHz**：rev 2 已把 crossbar 改成 2 級平衡樹、neuron 拆 2 級。若仍不過，看 timing_summary
   最差路徑在哪一級再加暫存器（cycle model 的 drain 要跟著 +1），或 FCLK0 降到 75 MHz。
